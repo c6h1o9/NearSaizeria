@@ -1,0 +1,177 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>サイゼリヤ重心検索アプリ</title>
+  <!-- Leaflet CSS -->
+  <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" />
+  <style>
+    body {
+      margin: 0;
+      padding: 0;
+      font-family: sans-serif;
+      display: flex;
+      flex-direction: column;
+      height: 100vh;
+    }
+    #controls {
+      padding: 12px;
+      background: #f8f9fa;
+      border-bottom: 1px solid #ccc;
+      display: flex;
+      gap: 10px;
+      align-items: center;
+      flex-wrap: wrap;
+    }
+    #map {
+      flex: 1;
+    }
+    button {
+      padding: 8px 16px;
+      background-color: #00873c; /* サイゼリヤグリーン */
+      color: white;
+      border: none;
+      border-radius: 4px;
+      cursor: pointer;
+      font-weight: bold;
+    }
+    button:hover {
+      background-color: #00662d;
+    }
+    button:disabled {
+      background-color: #ccc;
+      cursor: not-allowed;
+    }
+    #status {
+      font-size: 14px;
+      color: #333;
+    }
+  </style>
+</head>
+<body>
+
+  <div id="controls">
+    <button id="search-btn" onclick="findNearestSaizeriya()">重心から最寄りのサイゼリヤを探す</button>
+    <button onclick="clearMembers()">ピンをリセット</button>
+    <span id="status">地図上をクリックしてメンバーの位置を指定してください（複数可）</span>
+  </div>
+
+  <div id="map"></div>
+
+  <!-- Leaflet JS -->
+  <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
+  <script>
+    // 東京駅を中心に地図を初期化
+    const map = L.map('map').setView([35.681236, 139.767125], 11);
+
+    // OpenStreetMapのタイルの追加
+    L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png', {
+      attribution: '&copy; OpenStreetMap contributors'
+    }).addTo(map);
+
+    let memberMarkers = [];
+    let centerMarker = null;
+    let saizeriyaMarker = null;
+
+    // 地図クリックイベント：メンバーピンの設置
+    map.on('click', function(e) {
+      const marker = L.marker(e.latlng).addTo(map);
+      memberMarkers.push(marker);
+      updateStatus(`メンバー: ${memberMarkers.length}人指定中`);
+    });
+
+    // 既存のピンをクリア
+    function clearMembers() {
+      memberMarkers.forEach(m => map.removeLayer(m));
+      memberMarkers = [];
+      if (centerMarker) map.removeLayer(centerMarker);
+      if (saizeriyaMarker) map.removeLayer(saizeriyaMarker);
+      updateStatus("地図上をクリックしてメンバーの位置を指定してください（複数可）");
+    }
+
+    // 重心から最寄りのサイゼリヤを検索
+    async function findNearestSaizeriya() {
+      if (memberMarkers.length === 0) {
+        alert("地図上をクリックして1人以上のメンバー位置を指定してください。");
+        return;
+      }
+
+      // 1. 緯度・経度の平均（重心）を計算
+      let sumLat = 0, sumLng = 0;
+      memberMarkers.forEach(m => {
+        const pos = m.getLatLng();
+        sumLat += pos.lat;
+        sumLng += pos.lng;
+      });
+      const centerLat = sumLat / memberMarkers.length;
+      const centerLng = sumLng / memberMarkers.length;
+
+      // 重心ピンを表示
+      if (centerMarker) map.removeLayer(centerMarker);
+      centerMarker = L.circleMarker([centerLat, centerLng], {
+        color: 'red',
+        fillColor: '#f03',
+        fillOpacity: 0.8,
+        radius: 10
+      }).addTo(map).bindPopup("<b>メンバーの重心</b>").openPopup();
+
+      updateStatus("最寄りのサイゼリヤを検索中...");
+
+      // 2. Overpass APIを使って周辺のサイゼリヤを取得 (重心から半径約10km圏内)
+      const query = `
+        [out:json];
+        node["name"~"サイゼリヤ"](around:10000, ${centerLat}, ${centerLng});
+        out body;
+      `;
+      const url = `https://overpass-api.de/api/interpreter?data=${encodeURIComponent(query)}`;
+
+      try {
+        const response = await fetch(url);
+        const data = await response.json();
+
+        if (!data.elements || data.elements.length === 0) {
+          updateStatus("半径10km以内にサイゼリヤが見つかりませんでした。範囲を広げて再お試しください。");
+          return;
+        }
+
+        // 3. 重心から最も近い店舗を計算 (三平方の定理による概算直線距離)
+        let nearest = null;
+        let minDistance = Infinity;
+
+        data.elements.forEach(place => {
+          const dist = Math.hypot(place.lat - centerLat, place.lon - centerLng);
+          if (dist < minDistance) {
+            minDistance = dist;
+            nearest = place;
+          }
+        });
+
+        // 最寄り店舗を地図上に表示
+        if (saizeriyaMarker) map.removeLayer(saizeriyaMarker);
+        
+        const storeName = nearest.tags.name || "サイゼリヤ";
+        saizeriyaMarker = L.marker([nearest.lat, nearest.lon]).addTo(map)
+          .bindPopup(`<b>${storeName}</b><br>重心に最も近い店舗です！`)
+          .openPopup();
+
+        // 重心と最寄り店舗が見えるように地図の表示領域を調整
+        map.fitBounds([
+          [centerLat, centerLng],
+          [nearest.lat, nearest.lon]
+        ], { padding: [50, 50] });
+
+        updateStatus(`最寄りの「${storeName}」が見つかりました！`);
+
+      } catch (error) {
+        console.error(error);
+        updateStatus("検索中にエラーが発生しました。");
+      }
+    }
+
+    function updateStatus(text) {
+      document.getElementById('status').innerText = text;
+    }
+  </script>
+</body>
+</html>
