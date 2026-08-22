@@ -1,0 +1,77 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+  <meta charset="UTF-8">
+  <title>Transit API レスポンス検証ツール</title>
+  <style>
+    body { font-family: monospace; padding: 20px; background: #f4f4f4; }
+    .box { background: white; padding: 15px; border-radius: 5px; margin-bottom: 15px; }
+    input { width: 300px; padding: 5px; }
+    button { padding: 5px 15px; background: #00873c; color: white; border: none; cursor: pointer; }
+    pre { background: #222; color: #0f0; padding: 15px; overflow-x: auto; border-radius: 5px; max-height: 400px; }
+    .res-val { font-size: 18px; font-weight: bold; color: #d32f2f; }
+  </style>
+</head>
+<body>
+
+  <h1>Transit API レスポンス検証ツール</h1>
+  
+  <div class="box">
+    <p><strong>From (例: 八王子駅):</strong> <input type="text" id="from" value="geo:35.655555,139.338998"></p>
+    <p><strong>To (例: 新宿駅):</strong> <input type="text" id="to" value="geo:35.689607,139.700571"></p>
+    <button onclick="testApi()">APIリクエスト実行</button>
+  </div>
+
+  <div class="box">
+    <h3>解析結果</h3>
+    <p>ステータス: <span id="status">-</span></p>
+    <p>取得できた所要時間: <span id="parsed-duration" class="res-val">-</span></p>
+  </div>
+
+  <div class="box">
+    <h3>生のJSONレスポンス</h3>
+    <pre id="json-output">ボタンを押すとここにAPIの返却データが表示されます...</pre>
+  </div>
+
+  <script>
+    async function testApi() {
+      const from = document.getElementById('from').value;
+      const to = document.getElementById('to').value;
+      const url = `https://api.transit.ls8h.com/api/v1/plan?from=${encodeURIComponent(from)}&to=${encodeURIComponent(to)}`;
+
+      document.getElementById('status').innerText = "通信中...";
+      document.getElementById('json-output').innerText = "取得中...";
+      document.getElementById('parsed-duration').innerText = "-";
+
+      try {
+        const res = await fetch(url);
+        document.getElementById('status').innerText = `${res.status} ${res.statusText}`;
+
+        const data = await res.json();
+        document.getElementById('json-output').innerText = JSON.stringify(data, null, 2);
+
+        // キーの探索・自動抽出テスト
+        let duration = "見つかりませんでした (null / undefined)";
+        
+        if (data) {
+          if (data.plan && data.plan.itineraries && data.plan.itineraries.length > 0) {
+            duration = `${data.plan.itineraries[0].duration} 秒 (${Math.round(data.plan.itineraries[0].duration / 60)} 分)`;
+          } else if (data.itineraries && data.itineraries.length > 0) {
+            duration = `${data.itineraries[0].duration} 秒 (${Math.round(data.itineraries[0].duration / 60)} 分)`;
+          } else if (data.duration !== undefined) {
+            duration = `${data.duration} (形式不明)`;
+          } else if (data.error) {
+            duration = `APIエラー: ${data.error.message || JSON.stringify(data.error)}`;
+          }
+        }
+
+        document.getElementById('parsed-duration').innerText = duration;
+
+      } catch (err) {
+        document.getElementById('status').innerText = "エラー発生";
+        document.getElementById('json-output').innerText = err.toString();
+      }
+    }
+  </script>
+</body>
+</html>
