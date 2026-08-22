@@ -236,45 +236,68 @@
       );
     }
 
-    // Transit API 並列呼び出し処理
+    // 【修正版】Transit API 並列呼び出し & 柔軟なレスポンス解析処理
     async function evaluateHubsWithTransitAPI(members, hubs) {
-      const API_BASE = "https://api.transit.ls8h.com/api/v1/plan";
-      const promises = [];
+    const API_BASE = "https://api.transit.ls8h.com/api/v1/plan";
+    const promises = [];
 
-      hubs.forEach(hub => {
+    hubs.forEach(hub => {
         members.forEach(m => {
-          const url = `${API_BASE}?from=${encodeURIComponent(`geo:${m.lat},${m.lng}`)}&to=${encodeURIComponent(`geo:${hub.lat},${hub.lng}`)}`;
-          const p = fetch(url)
+        const url = `${API_BASE}?from=${encodeURIComponent(`geo:${m.lat},${m.lng}`)}&to=${encodeURIComponent(`geo:${hub.lat},${hub.lng}`)}`;
+        
+        const p = fetch(url)
             .then(r => r.ok ? r.json() : null)
             .then(data => {
-              let minutes = Infinity;
-              if (data && data.plan && data.plan.itineraries && data.plan.itineraries.length > 0) {
-                minutes = Math.round(data.plan.itineraries[0].duration / 60);
-              }
-              return { hubId: hub.id, duration: minutes };
+            let minutes = Infinity;
+            if (data) {
+                // レスポンスの柔軟な判定 (様々なAPIフォーマットに対応)
+                let itin = null;
+                if (data.plan && data.plan.itineraries && data.plan.itineraries.length > 0) {
+                itin = data.plan.itineraries[0];
+                } else if (data.itineraries && data.itineraries.length > 0) {
+                itin = data.itineraries[0];
+                }
+
+                if (itin && typeof itin.duration === 'number') {
+                // 秒単位の場合は60で割る（すでに分単位ならそのまま）
+                minutes = itin.duration > 500 ? Math.round(itin.duration / 60) : Math.round(itin.duration);
+                } else if (typeof data.duration === 'number') {
+                minutes = data.duration > 500 ? Math.round(data.duration / 60) : Math.round(data.duration);
+                }
+            }
+            return { hubId: hub.id, duration: minutes };
             })
-            .catch(() => ({ hubId: hub.id, duration: Infinity }));
-          promises.push(p);
+            .catch(err => {
+            console.warn("API取得エラー:", err);
+            return { hubId: hub.id, duration: Infinity };
+            });
+            
+        promises.push(p);
         });
-      });
+    });
 
-      const results = await Promise.all(promises);
+    const results = await Promise.all(promises);
 
-      // ハブ駅ごとに集計
-      const hubMap = {};
-      hubs.forEach(h => { hubMap[h.id] = { ...h, times: [] }; });
-      results.forEach(r => {
-        if (hubMap[r.hubId]) hubMap[r.hubId].times.push(r.duration);
-      });
+    // コンソールに詳細を出力（デバッグ用）
+    console.log("Transit API取得結果一覧:", results);
 
-      // Minimaxスコア評価
-      return Object.values(hubMap).map(h => {
-        const validTimes = h.times.filter(t => t !== Infinity);
-        const maxTime = validTimes.length === members.length ? Math.max(...validTimes) : Infinity;
+    // ハブ駅ごとに集計
+    const hubMap = {};
+    hubs.forEach(h => { hubMap[h.id] = { ...h, times: [] }; });
+    results.forEach(r => {
+        if (hubMap[r.hubId] && r.duration !== Infinity) {
+        hubMap[r.hubId].times.push(r.duration);
+        }
+    });
+
+    // Minimaxスコア評価
+    return Object.values(hubMap).map(h => {
+        // メンバー全員分の所要時間が取得できたハブ駅のみを有効とする
+        const isAllMemberValid = h.times.length === members.length;
+        const maxTime = isAllMemberValid ? Math.max(...h.times) : Infinity;
         return { ...h, maxTime };
-      }).sort((a, b) => a.maxTime - b.maxTime);
+    }).sort((a, b) => a.maxTime - b.maxTime);
     }
-
     // Overpass API による周辺サイゼリヤ取得
     async function findSaizeriyaNearLocation(lat, lng, radiusMeter) {
       const q = `[out:json];node["name"~"サイゼリヤ"](around:${radiusMeter},${lat},${lng});out;`;
