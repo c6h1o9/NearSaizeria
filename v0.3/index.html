@@ -1,0 +1,325 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>鉄道網対応！サイゼリヤ集合最適化アプリ</title>
+  <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" />
+  <style>
+    html, body {
+      margin: 0;
+      padding: 0;
+      height: 100vh;
+      width: 100vw;
+      display: flex;
+      flex-direction: column;
+      font-family: sans-serif;
+    }
+    #controls {
+      padding: 12px;
+      background: #f8f9fa;
+      border-bottom: 1px solid #ccc;
+      display: flex;
+      gap: 10px;
+      align-items: center;
+      flex-wrap: wrap;
+      box-sizing: border-box;
+      flex-shrink: 0;
+    }
+    .input-group {
+      display: flex;
+      gap: 5px;
+    }
+    input[type="text"] {
+      padding: 6px 10px;
+      border: 1px solid #ccc;
+      border-radius: 4px;
+      font-size: 14px;
+      width: 160px;
+    }
+    button {
+      padding: 6px 12px;
+      background-color: #00873c; /* サイゼリヤグリーン */
+      color: white;
+      border: none;
+      border-radius: 4px;
+      cursor: pointer;
+      font-weight: bold;
+      font-size: 14px;
+    }
+    button.reset {
+      background-color: #6c757d;
+    }
+    button:hover {
+      opacity: 0.9;
+    }
+    #status {
+      font-size: 13px;
+      color: #333;
+      width: 100%;
+      margin-top: 4px;
+      font-weight: bold;
+    }
+    #map {
+      flex: 1;
+      width: 100%;
+      min-height: 0;
+    }
+  </style>
+</head>
+<body>
+
+  <div id="controls">
+    <div class="input-group">
+      <input type="text" id="station-input" placeholder="例: 八王子駅, 渋谷駅">
+      <button id="add-btn">駅を追加</button>
+    </div>
+    <button id="search-btn">鉄道網で最適サイゼを探す</button>
+    <button id="clear-btn" class="reset">リセット</button>
+    <div id="status">各メンバーの最寄り駅を入力するか、地図をクリックして指定してください（2人以上推奨）。</div>
+  </div>
+
+  <div id="map"></div>
+
+  <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
+  <script>
+    // ----------------------------------------------------
+    // 1. 首都圏主要ハブ駅の定義データ
+    // ----------------------------------------------------
+    const HUB_STATIONS = [
+      { id: "shinjuku", name: "新宿駅", lat: 35.689607, lng: 139.700571 },
+      { id: "shibuya", name: "渋谷駅", lat: 35.658034, lng: 139.701636 },
+      { id: "tokyo", name: "東京駅", lat: 35.681236, lng: 139.767125 },
+      { id: "ikebukuro", name: "池袋駅", lat: 35.729503, lng: 139.710900 },
+      { id: "shinagawa", name: "品川駅", lat: 35.628471, lng: 139.738760 },
+      { id: "akihabara", name: "秋葉原駅", lat: 35.698360, lng: 139.773132 },
+      { id: "ueno", name: "上野駅", lat: 35.713768, lng: 139.777254 },
+      { id: "yokohama", name: "横浜駅", lat: 35.465786, lng: 139.622313 },
+      { id: "kawasaki", name: "川崎駅", lat: 35.531328, lng: 139.696898 },
+      { id: "tachikawa", name: "立川駅", lat: 35.698383, lng: 139.413724 },
+      { id: "hachioji", name: "八王子駅", lat: 35.655555, lng: 139.338998 },
+      { id: "omiya", name: "大宮駅", lat: 35.906295, lng: 139.623999 },
+      { id: "funabashi", name: "船橋駅", lat: 35.700344, lng: 139.985499 },
+      { id: "chiba", name: "千葉駅", lat: 35.613052, lng: 140.113200 },
+      { id: "machida", name: "町田駅", lat: 35.542006, lng: 139.445719 }
+    ];
+
+    // 地図初期化
+    const map = L.map('map').setView([35.681236, 139.767125], 10);
+    L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png', {
+      attribution: '&copy; OpenStreetMap contributors'
+    }).addTo(map);
+
+    let memberMarkers = [];
+    let hubMarkers = [];
+    let saizeriyaMarker = null;
+
+    // 地図直接クリック
+    map.on('click', (e) => {
+      addMember([e.latlng.lat, e.latlng.lng], "指定位置");
+    });
+
+    // メンバー追加処理
+    function addMember(latlng, label) {
+      const marker = L.marker(latlng).addTo(map);
+      marker.bindPopup(`<b>メンバー</b><br>${label}`).openPopup();
+      memberMarkers.push({ marker, lat: latlng[0], lng: latlng[1], label });
+      updateStatus(`メンバー: ${memberMarkers.length}人指定中（最新: ${label}）`);
+    }
+
+    // 駅名検索追加
+    async function searchStation() {
+      const input = document.getElementById('station-input');
+      const keyword = input.value.trim();
+      if (!keyword) return alert("駅名を入力してください");
+
+      const query = keyword.endsWith("駅") ? keyword : keyword + "駅";
+      updateStatus(`「${query}」の位置を検索中...`);
+
+      try {
+        const res = await fetch(`https://nominatim.openstreetmap.org/search?format=json&q=${encodeURIComponent(query)}&countrycodes=jp&limit=1`);
+        const data = await res.json();
+        if (data && data.length > 0) {
+          const lat = parseFloat(data[0].lat);
+          const lon = parseFloat(data[0].lon);
+          const name = data[0].display_name.split(',')[0];
+          addMember([lat, lon], name);
+          map.setView([lat, lon], 12);
+          input.value = "";
+        } else {
+          updateStatus(`「${query}」が見つかりませんでした。`);
+        }
+      } catch (err) {
+        console.error(err);
+        updateStatus("駅名検索エラーが発生しました。");
+      }
+    }
+
+    // ----------------------------------------------------
+    // 2. 鉄道網対応の核となる検索ロジック
+    // ----------------------------------------------------
+    async function findOptimalSaizeriya() {
+      if (memberMarkers.length === 0) {
+        return alert("メンバーの位置（駅名入力またはクリック）を1つ以上追加してください。");
+      }
+
+      clearResultsOnly();
+      updateStatus("1. 周辺の主要ハブ駅を絞り込んでいます...");
+
+      // [Step 1] バウンディングボックスによるハブ駅の事前足切り（余白15km）
+      const nearbyHubs = filterNearbyHubs(memberMarkers, HUB_STATIONS, 15);
+      if (nearbyHubs.length === 0) {
+        updateStatus("近くに評価対象のハブ駅が見つかりませんでした。");
+        return;
+      }
+
+      updateStatus(`2. 候補のハブ駅(${nearbyHubs.length}駅)への電車所要時間をTransit APIで一括計算中...`);
+
+      // [Step 2] Transit API 並列呼び出し & 不満度（Minimax）計算
+      const evaluatedHubs = await evaluateHubsWithTransitAPI(memberMarkers, nearbyHubs);
+
+      if (evaluatedHubs.length === 0 || evaluatedHubs[0].maxTime === Infinity) {
+        updateStatus("電車の所要時間データを取得できませんでした。");
+        return;
+      }
+
+      const bestHub = evaluatedHubs[0]; // 最も最大所要時間が短いハブ駅
+      updateStatus(`3. 電車でのアクセス最適駅は「${bestHub.name}」（最大所要時間: 約${bestHub.maxTime}分）。駅周辺のサイゼリヤを探索中...`);
+
+      // 最適ハブ駅を地図に描画
+      const hubMarker = L.circleMarker([bestHub.lat, bestHub.lng], {
+        color: 'purple', fillColor: '#800080', fillOpacity: 0.8, radius: 10
+      }).addTo(map).bindPopup(`<b>最適接続駅: ${bestHub.name}</b><br>全員の電車所要時間（最大）: 約${bestHub.maxTime}分`).openPopup();
+      hubMarkers.push(hubMarker);
+
+      // [Step 3] 最適ハブ駅周辺のサイゼリヤをOverpass APIで検索 (周辺3km以内)
+      const saizeriya = await findSaizeriyaNearLocation(bestHub.lat, bestHub.lng, 3000);
+
+      if (!saizeriya) {
+        updateStatus(`「${bestHub.name}」の周辺3km以内にサイゼリyaが見つかりませんでした。`);
+        return;
+      }
+
+      // [Step 4] 店舗を表示
+      const storeName = saizeriya.tags.name || "サイゼリヤ";
+      saizeriyaMarker = L.marker([saizeriya.lat, saizeriya.lon]).addTo(map)
+        .bindPopup(`<b>${storeName}</b><br>電車アクセス最適駅「${bestHub.name}」の最寄り店舗です！`)
+        .openPopup();
+
+      map.fitBounds([
+        ...memberMarkers.map(m => [m.lat, m.lng]),
+        [saizeriya.lat, saizeriya.lon]
+      ], { padding: [50, 50] });
+
+      updateStatus(`【結果】最適駅「${bestHub.name}」直近の『${storeName}』が見つかりました！（最大所要時間: 約${bestHub.maxTime}分）`);
+    }
+
+    // ----------------------------------------------------
+    // ロジック補助関数群
+    // ----------------------------------------------------
+
+    // ハブ駅のバウンディングボックス足切り
+    function filterNearbyHubs(members, hubs, marginKm) {
+      let minLat = Infinity, maxLat = -Infinity, minLng = Infinity, maxLng = -Infinity;
+      members.forEach(m => {
+        if (m.lat < minLat) minLat = m.lat;
+        if (m.lat > maxLat) maxLat = m.lat;
+        if (m.lng < minLng) minLng = m.lng;
+        if (m.lng > maxLng) maxLng = m.lng;
+      });
+      const latMargin = marginKm / 111;
+      const lngMargin = marginKm / 91;
+
+      return hubs.filter(h => 
+        h.lat >= (minLat - latMargin) && h.lat <= (maxLat + latMargin) &&
+        h.lng >= (minLng - lngMargin) && h.lng <= (maxLng + lngMargin)
+      );
+    }
+
+    // Transit API 並列呼び出し処理
+    async function evaluateHubsWithTransitAPI(members, hubs) {
+      const API_BASE = "https://api.transit.ls8h.com/api/v1/plan";
+      const promises = [];
+
+      hubs.forEach(hub => {
+        members.forEach(m => {
+          const url = `${API_BASE}?from=${encodeURIComponent(`geo:${m.lat},${m.lng}`)}&to=${encodeURIComponent(`geo:${hub.lat},${hub.lng}`)}`;
+          const p = fetch(url)
+            .then(r => r.ok ? r.json() : null)
+            .then(data => {
+              let minutes = Infinity;
+              if (data && data.plan && data.plan.itineraries && data.plan.itineraries.length > 0) {
+                minutes = Math.round(data.plan.itineraries[0].duration / 60);
+              }
+              return { hubId: hub.id, duration: minutes };
+            })
+            .catch(() => ({ hubId: hub.id, duration: Infinity }));
+          promises.push(p);
+        });
+      });
+
+      const results = await Promise.all(promises);
+
+      // ハブ駅ごとに集計
+      const hubMap = {};
+      hubs.forEach(h => { hubMap[h.id] = { ...h, times: [] }; });
+      results.forEach(r => {
+        if (hubMap[r.hubId]) hubMap[r.hubId].times.push(r.duration);
+      });
+
+      // Minimaxスコア評価
+      return Object.values(hubMap).map(h => {
+        const validTimes = h.times.filter(t => t !== Infinity);
+        const maxTime = validTimes.length === members.length ? Math.max(...validTimes) : Infinity;
+        return { ...h, maxTime };
+      }).sort((a, b) => a.maxTime - b.maxTime);
+    }
+
+    // Overpass API による周辺サイゼリヤ取得
+    async function findSaizeriyaNearLocation(lat, lng, radiusMeter) {
+      const q = `[out:json];node["name"~"サイゼリヤ"](around:${radiusMeter},${lat},${lng});out;`;
+      try {
+        const res = await fetch(`https://overpass-api.de/api/interpreter?data=${encodeURIComponent(q)}`);
+        const data = await res.json();
+        if (!data.elements || data.elements.length === 0) return null;
+
+        // 最も直線距離が近い店舗を1つ返却
+        let nearest = null, minDist = Infinity;
+        data.elements.forEach(p => {
+          const d = Math.hypot(p.lat - lat, p.lon - lng);
+          if (d < minDist) { minDist = d; nearest = p; }
+        });
+        return nearest;
+      } catch (e) {
+        return null;
+      }
+    }
+
+    // リセット関数
+    function clearResultsOnly() {
+      hubMarkers.forEach(m => map.removeLayer(m));
+      hubMarkers = [];
+      if (saizeriyaMarker) map.removeLayer(saizeriyaMarker);
+    }
+
+    function clearAll() {
+      memberMarkers.forEach(m => map.removeLayer(m.marker));
+      memberMarkers = [];
+      clearResultsOnly();
+      updateStatus("リセットしました。");
+    }
+
+    function updateStatus(txt) {
+      document.getElementById('status').innerText = txt;
+    }
+
+    // イベントリスナー
+    document.getElementById('add-btn').addEventListener('click', searchStation);
+    document.getElementById('search-btn').addEventListener('click', findOptimalSaizeriya);
+    document.getElementById('clear-btn').addEventListener('click', clearAll);
+    document.getElementById('station-input').addEventListener('keypress', (e) => {
+      if (e.key === 'Enter') searchStation();
+    });
+  </script>
+</body>
+</html>
