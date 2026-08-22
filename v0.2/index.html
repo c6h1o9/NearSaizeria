@@ -1,0 +1,205 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>サイゼリヤ重心検索アプリ</title>
+  <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" />
+  <style>
+    html, body {
+      margin: 0;
+      padding: 0;
+      height: 100vh;
+      width: 100vw;
+      display: flex;
+      flex-direction: column;
+    }
+    #controls {
+      padding: 10px;
+      background: #f8f9fa;
+      border-bottom: 1px solid #ccc;
+      display: flex;
+      gap: 10px;
+      align-items: center;
+      flex-wrap: wrap;
+    }
+    input[type="text"] {
+      padding: 6px 10px;
+      border: 1px solid #ccc;
+      border-radius: 4px;
+      font-size: 14px;
+    }
+    button {
+      padding: 6px 12px;
+      background-color: #00873c;
+      color: white;
+      border: none;
+      border-radius: 4px;
+      cursor: pointer;
+      font-weight: bold;
+      font-size: 14px;
+    }
+    button.reset {
+      background-color: #777;
+    }
+    #status {
+      font-size: 13px;
+      color: #333;
+      width: 100%;
+      margin-top: 5px;
+    }
+    #map {
+      flex: 1;
+      width: 100%;
+    }
+  </style>
+</head>
+<body>
+
+  <div id="controls">
+    <input type="text" id="station-input" placeholder="駅名を入力（例: 渋谷駅）">
+    <button id="add-btn">駅を追加</button>
+    <button id="search-btn">重心のサイゼを探す</button>
+    <button id="clear-btn" class="reset">リセット</button>
+    <div id="status">駅名を入力するか、地図をクリックしてピンを打ってください。</div>
+  </div>
+
+  <div id="map"></div>
+
+  <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
+  <script>
+    // 1. 地図の安全な初期化
+    const map = L.map('map').setView([35.681236, 139.767125], 11);
+
+    L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png', {
+      attribution: '&copy; OpenStreetMap contributors'
+    }).addTo(map);
+
+    let memberMarkers = [];
+    let centerMarker = null;
+    let saizeriyaMarker = null;
+
+    // 地図クリック時
+    map.on('click', (e) => {
+      addMember([e.latlng.lat, e.latlng.lng], "指定位置");
+    });
+
+    // メンバー追加処理
+    function addMember(latlng, name) {
+      const marker = L.marker(latlng).addTo(map);
+      marker.bindPopup(`<b>${name}</b>`).openPopup();
+      memberMarkers.push(marker);
+      document.getElementById('status').innerText = `メンバー: ${memberMarkers.length}人指定中（追加: ${name}）`;
+    }
+
+    // 2. 駅名検索処理（安全なエラー処理付き）
+    async function searchStation() {
+      const input = document.getElementById('station-input');
+      const keyword = input.value.trim();
+      if (!keyword) {
+        alert("駅名を入力してください");
+        return;
+      }
+
+      const query = keyword.endsWith("駅") ? keyword : keyword + "駅";
+      document.getElementById('status').innerText = `「${query}」を検索中...`;
+
+      try {
+        const response = await fetch(`https://nominatim.openstreetmap.org/search?format=json&q=${encodeURIComponent(query)}&countrycodes=jp&limit=1`);
+        
+        if (!response.ok) throw new Error("ネットワークエラー");
+        
+        const results = await response.json();
+
+        if (results && results.length > 0) {
+          const lat = parseFloat(results[0].lat);
+          const lon = parseFloat(results[0].lon);
+          const displayName = results[0].display_name.split(',')[0];
+          
+          addMember([lat, lon], displayName);
+          map.setView([lat, lon], 13);
+          input.value = "";
+        } else {
+          document.getElementById('status').innerText = `「${query}」が見つかりませんでした。`;
+        }
+      } catch (err) {
+        console.error(err);
+        document.getElementById('status').innerText = "検索中にエラーが発生しました。時間を置いて試すかクリックでピンを打ってください。";
+      }
+    }
+
+    // 3. 重心・サイゼリヤ検索
+    async function findSaizeriya() {
+      if (memberMarkers.length === 0) {
+        alert("ピンを1つ以上追加してください。");
+        return;
+      }
+
+      let sumLat = 0, sumLng = 0;
+      memberMarkers.forEach(m => {
+        const pos = m.getLatLng();
+        sumLat += pos.lat;
+        sumLng += pos.lng;
+      });
+      const cLat = sumLat / memberMarkers.length;
+      const cLng = sumLng / memberMarkers.length;
+
+      // 重心表示
+      if (centerMarker) map.removeLayer(centerMarker);
+      centerMarker = L.circleMarker([cLat, cLng], {
+        color: 'red', fillColor: '#f03', fillOpacity: 0.8, radius: 8
+      }).addTo(map).bindPopup("重心").openPopup();
+
+      document.getElementById('status').innerText = "重心付近のサイゼリヤを検索中...";
+
+      // Overpass API
+      const q = `[out:json];node["name"~"サイゼリヤ"](around:10000,${cLat},${cLng});out;`;
+      try {
+        const res = await fetch(`https://overpass-api.de/api/interpreter?data=${encodeURIComponent(q)}`);
+        const data = await res.json();
+
+        if (!data.elements || data.elements.length === 0) {
+          document.getElementById('status').innerText = "近くにサイゼリヤが見つかりませんでした。";
+          return;
+        }
+
+        let nearest = null;
+        let minDist = Infinity;
+        data.elements.forEach(p => {
+          const d = Math.hypot(p.lat - cLat, p.lon - cLng);
+          if (d < minDist) {
+            minDist = d;
+            nearest = p;
+          }
+        });
+
+        if (saizeriyaMarker) map.removeLayer(saizeriyaMarker);
+        saizeriyaMarker = L.marker([nearest.lat, nearest.lon]).addTo(map)
+          .bindPopup(`<b>${nearest.tags.name || "サイゼリヤ"}</b><br>最寄り店舗`)
+          .openPopup();
+
+        map.fitBounds([[cLat, cLng], [nearest.lat, nearest.lon]], { padding: [50, 50] });
+        document.getElementById('status').innerText = `最寄りの「${nearest.tags.name || "サイゼリヤ"}」を表示しました。`;
+
+      } catch (e) {
+        console.error(e);
+        document.getElementById('status').innerText = "サイゼリヤ検索時にエラーが発生しました。";
+      }
+    }
+
+    // イベントリスナーの登録
+    document.getElementById('add-btn').addEventListener('click', searchStation);
+    document.getElementById('search-btn').addEventListener('click', findSaizeriya);
+    document.getElementById('clear-btn').addEventListener('click', () => {
+      memberMarkers.forEach(m => map.removeLayer(m));
+      memberMarkers = [];
+      if (centerMarker) map.removeLayer(centerMarker);
+      if (saizeriyaMarker) map.removeLayer(saizeriyaMarker);
+      document.getElementById('status').innerText = "リセットしました。";
+    });
+    document.getElementById('station-input').addEventListener('keypress', (e) => {
+      if (e.key === 'Enter') searchStation();
+    });
+  </script>
+</body>
+</html>
